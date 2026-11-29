@@ -152,8 +152,9 @@ def get_cnn_probability(rgb: np.ndarray):
         import tensorflow as tf
         model = load_cnn_model(str(MODEL_PATH))
         resized = cv2.resize(rgb, (224, 224)).astype("float32")
-        image_tensor = tf.keras.applications.mobilenet_v2.preprocess_input(resized)
-        probabilities = model.predict(np.expand_dims(image_tensor, axis=0), verbose=0)[0]
+        # El preprocesamiento de MobileNetV2 está integrado dentro del modelo entrenado.
+        # Enviamos RGB en rango 0-255 para evitar aplicar preprocess_input dos veces.
+        probabilities = model.predict(np.expand_dims(resized, axis=0), verbose=0)[0]
         return float(probabilities[1]), None
     except Exception as exc:
         return None, f"La CNN no pudo ejecutarse: {exc}"
