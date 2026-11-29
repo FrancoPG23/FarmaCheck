@@ -46,7 +46,7 @@ output_root = Path(os.environ.get(
     "FARMACHECK_OUTPUT_DIR",
     "/content/FarmaCheckIA_Roboflow"
 ))
-download_dir = output_root / "roboflow_yolo_export"
+download_dir = output_root / "roboflow_yolo_export_clean_v2"
 crops_dir = output_root / "classification_crops"
 model_dir = output_root / "models"
 report_dir = output_root / "reports"
@@ -62,16 +62,17 @@ print("Salida temporal:", output_root)
 print("\n[1/8] Descargando Counterfeit Drugs 2.0, versión 1...")
 rf = Roboflow(api_key=api_key)
 project = rf.workspace("dacndatn").project("counterfeit-drugs-2.0-rros5-5nddv")
-dataset = project.version(1).download("yolov8", location=str(download_dir))
+dataset = project.version(1).download("yolov8", location=str(download_dir), overwrite=True)
 dataset_root = Path(dataset.location)
 print("Dataset descargado en:", dataset_root)
 
 # 2. Leer el YAML con los nombres de clases.
 yaml_candidates = list(dataset_root.rglob("data.yaml")) + list(dataset_root.rglob("data.yml"))
 if not yaml_candidates:
+    preview = [str(p.relative_to(dataset_root)) for p in list(dataset_root.rglob("*")) if p.is_file()][:60]
     raise RuntimeError(
-        "Roboflow descargó el dataset, pero no encuentro data.yaml. "
-        "Comprueba que se haya seleccionado el formato YOLOv8."
+        "Roboflow descargó archivos, pero no encuentro data.yaml/data.yml. "
+        "Primeros archivos encontrados: " + repr(preview)
     )
 
 yaml_path = yaml_candidates[0]
