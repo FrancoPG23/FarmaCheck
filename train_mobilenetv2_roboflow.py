@@ -394,7 +394,24 @@ pd.DataFrame(cm, index=CLASS_NAMES, columns=CLASS_NAMES).to_csv(
     report_dir / "confusion_matrix_test.csv"
 )
 
-file_paths = test_ds.file_paths
+# image_dataset_from_directory devuelve un tf.data.Dataset (y, tras prefetch,
+# un PrefetchDataset), que no expone el atributo .file_paths. Reconstruimos
+# las rutas con el mismo orden: clase indicada y nombres ordenados.
+file_paths = []
+for class_name in CLASS_NAMES:
+    class_folder = crops_dir / "test" / class_name
+    file_paths.extend(
+        str(path) for path in sorted(class_folder.iterdir())
+        if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    )
+
+if len(file_paths) != len(y_true) or len(file_paths) != len(probabilities):
+    raise RuntimeError(
+        "No coincide el número de rutas del test con las predicciones: "
+        f"rutas={len(file_paths)}, etiquetas={len(y_true)}, predicciones={len(probabilities)}. "
+        "El modelo y las métricas principales ya se guardaron antes de este paso."
+    )
+
 predictions = pd.DataFrame({
     "crop_path": file_paths,
     "probability_counterfeit": probabilities[:, 1],
