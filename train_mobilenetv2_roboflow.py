@@ -8,6 +8,8 @@ MobileNetV2, según el diseño aprobado para FarmaCheck IA.
 import os
 import json
 import hashlib
+import shutil
+import time
 from pathlib import Path
 
 import numpy as np
@@ -57,14 +59,26 @@ for folder in [output_root, download_dir, crops_dir, model_dir, report_dir]:
 print("TensorFlow:", tf.__version__)
 print("Salida temporal:", output_root)
 
-# 1. Descargar la versión pública indicada en la ficha Roboflow.
+# 1. Reutilizar una descarga completa si ya existe; descargar solo si falta.
 # El formato YOLOv8 se usa únicamente como contenedor de anotaciones.
-print("\n[1/8] Descargando Counterfeit Drugs 2.0, versión 1...")
-rf = Roboflow(api_key=api_key)
-project = rf.workspace("dacndatn").project("counterfeit-drugs-2.0-rros5-5nddv")
-dataset = project.version(1).download("yolov8", location=str(download_dir), overwrite=True)
-dataset_root = Path(dataset.location)
-print("Dataset descargado en:", dataset_root)
+print("\n[1/8] Comprobando Counterfeit Drugs 2.0, versión 1...")
+yaml_candidates = list(download_dir.rglob("data.yaml")) + list(download_dir.rglob("data.yml"))
+existing_labels = list(download_dir.rglob("labels"))
+if yaml_candidates and existing_labels:
+    dataset_root = download_dir
+    print("Se reutiliza la descarga existente:", dataset_root)
+else:
+    print("No hay una descarga completa. Descargando desde Roboflow...")
+    if download_dir.exists():
+        shutil.rmtree(download_dir)
+    download_dir.mkdir(parents=True, exist_ok=True)
+    rf = Roboflow(api_key=api_key)
+    project = rf.workspace("dacndatn").project("counterfeit-drugs-2.0-rros5-5nddv")
+    dataset = project.version(1).download(
+        "yolov8", location=str(download_dir), overwrite=True
+    )
+    dataset_root = Path(dataset.location)
+    print("Dataset descargado en:", dataset_root)
 
 # 2. Leer el YAML con los nombres de clases.
 yaml_candidates = list(dataset_root.rglob("data.yaml")) + list(dataset_root.rglob("data.yml"))
@@ -96,8 +110,16 @@ if set(normalized_names) != set(CLASS_NAMES):
 class_id_to_name = {i: name for i, name in enumerate(normalized_names)}
 print("Clases detectadas:", class_id_to_name)
 
-# 3. Buscar los TXT de etiquetas y recortar sus bounding boxes.
+# 3. Preparar recortes en el tamaño final requerido por la CNN.
+# Si una ejecución anterior fue interrumpida, se eliminan solo los recortes parciales.
 print("\n[2/8] Preparando recortes de empaques para MobileNetV2...")
+manifest_path = report_dir / "roboflow_crops_manifest.csv"
+completion_marker = crops_dir / ".crops_completed"
+
+if not completion_marker.exists():
+    if crops_dir.exists():
+        shutil.rmtree(crops_dir)
+
 for split in ("train", "validation", "test"):
     for class_name in CLASS_NAMES:
         (crops_dir / split / class_name).mkdir(parents=True, exist_ok=True)
@@ -125,6 +147,8 @@ seen_hashes = {}
 duplicate_images = 0
 skipped_labels = 0
 source_images_by_split = {"train": 0, "validation": 0, "test": 0}
+processed_label_files = 0
+crop_start_time = time.time()
 
 for labels_dir in label_dirs:
     split = split_from_path(labels_dir)
@@ -133,7 +157,7 @@ for labels_dir in label_dirs:
         # Compatibilidad con exportaciones que guardan las imágenes junto a labels.
         images_dir = labels_dir.parent
 
-    for label_path in labels_dir.glob("*.txt"):
+    for label_path in sorted(labels_dir.glob("*.txt")):
         image_path = None
         for ext in IMAGE_EXTENSIONS:
             candidate = images_dir / (label_path.stem + ext)
@@ -200,9 +224,12 @@ for labels_dir in label_dirs:
                 continue
 
             crop = source_image.crop((left, top, right, bottom))
+            # La CNN recibe 224x224; guardar directamente ese tamaño reduce mucho
+            # el tiempo de escritura y el espacio temporal de Colab.
+            crop = crop.resize(IMG_SIZE, Image.Resampling.BILINEAR)
             crop_name = f"{split}_{label_path.stem}_ann{annotation_index}_{class_name}.jpg"
             crop_path = crops_dir / split / class_name / crop_name
-            crop.save(crop_path, quality=95)
+            crop.save(crop_path, format="JPEG", quality=85, optimize=False)
 
             records.append({
                 "crop_path": str(crop_path),
@@ -217,6 +244,16 @@ for labels_dir in label_dirs:
                 "bbox_height": bottom - top,
             })
 
+        processed_label_files += 1
+        if processed_label_files % 250 == 0:
+            elapsed = time.time() - crop_start_time
+            print(
+                f"Imágenes procesadas: {processed_label_files} | "
+                f"Recortes guardados: {len(records)} | "
+                f"Tiempo: {elapsed/60:.1f} min",
+                flush=True,
+            )
+
 manifest = pd.DataFrame(records)
 if manifest.empty:
     raise RuntimeError(
@@ -224,8 +261,12 @@ if manifest.empty:
         "No se ha iniciado entrenamiento ni se han generado métricas."
     )
 
-manifest_path = report_dir / "roboflow_crops_manifest.csv"
 manifest.to_csv(manifest_path, index=False)
+completion_marker.write_text(
+    f"Recortes completados: {len(manifest)}",
+    encoding="utf-8"
+)
+print(f"Preparación de recortes completada en {(time.time()-crop_start_time)/60:.1f} min.")
 
 counts = manifest.groupby(["source_split", "class_name"]).size().unstack(fill_value=0)
 print("\nRecortes generados por split y clase:")
